@@ -31,12 +31,12 @@ A lightweight GitHub Actions scraper that checks the [NUS Student Work Scheme (N
 
 ### 3. Push to GitHub & Configure Repository Secrets
 
-1. Create a **private** GitHub repository (recommended so your job state isn't public) and push this folder to it.
+1. Create a GitHub repository and push this folder to it.
 2. Go to **Settings -> Secrets and variables -> Actions -> New repository secret** and add:
    - `NSWS_REFRESH_TOKEN` — your NSWS refresh token
    - `TELEGRAM_BOT_TOKEN` — your Telegram bot token
    - `TELEGRAM_CHAT_ID` — your Telegram chat ID
-   - *(Optional)* `GH_PAT` — a GitHub Personal Access Token with `Secrets: Read and write` permission on this repo. If set, the workflow automatically updates `NSWS_REFRESH_TOKEN` whenever NSWS rotates the refresh token.
+   - `GH_PAT` — a Fine-Grained Personal Access Token scoped to this repo with **Secrets: Read and write** permission. Because NSWS refresh tokens are single-use and expire after 30 minutes, the workflow uses `GH_PAT` to rotate `NSWS_REFRESH_TOKEN` every 15 minutes.
 
 ### 4. Test It
 
@@ -50,6 +50,10 @@ A lightweight GitHub Actions scraper that checks the [NUS Student Work Scheme (N
   python scraper.py
   ```
 
-## Schedule
+## Schedule & GitHub Actions Quota
 
-The workflow in `.github/workflows/daily-scrape.yml` runs daily at `01:00 UTC` (`09:00 SGT`). Edit the `cron` expression if you prefer a different time.
+The workflow in `.github/workflows/daily-scrape.yml` runs every 15 minutes (`*/15 * * * *`) under a single `concurrency` group (`nsws-scraper-token`) so single-use refresh tokens never race:
+- **Token keepalive** (`--refresh-only`): runs on every 15-minute tick to rotate `NSWS_REFRESH_TOKEN` before its 30-minute TTL expires.
+- **Full scrape**: runs once daily at `01:00–01:14 UTC` (`09:00–09:14 SGT`), or immediately on manual `workflow_dispatch`.
+
+> **GitHub Free Quota Note:** A 15-minute cron runs ~2,880 times/month (~2,880 billed minutes/month), which exceeds GitHub Free's 2,000 minutes/month limit for **private** repositories. Switching the repository to **public** gives unlimited free Actions minutes (no secrets are committed; `state/seen_jobs.json` only stores `jobRefId` strings).

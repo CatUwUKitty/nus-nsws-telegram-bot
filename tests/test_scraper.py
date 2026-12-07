@@ -116,6 +116,37 @@ class TestPagination(unittest.TestCase):
         jobs = scraper.fetch_all_jobs("access-token", filter_type="both", window_size=2)
         self.assertEqual([j["jobRefId"] for j in jobs], ["J1", "J2", "J3"])
         self.assertEqual(mock_post.call_count, 2)
+        for call in mock_post.call_args_list:
+            self.assertEqual(call.kwargs["json"]["context"], "SEARCH")
+
+    @patch("scraper.fetch_all_jobs")
+    @patch("scraper.refresh_access_token")
+    def test_refresh_only_mode_skips_fetch_and_state(
+        self,
+        mock_refresh: MagicMock,
+        mock_fetch: MagicMock,
+    ) -> None:
+        mock_refresh.return_value = ("access-123", "rotated-keepalive")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            token_out = tmp / "new_token.txt"
+            state_path = tmp / "seen_jobs.json"
+
+            env = {
+                "NSWS_REFRESH_TOKEN": "initial-refresh",
+                "TELEGRAM_BOT_TOKEN": "bot-token",
+                "TELEGRAM_CHAT_ID": "12345",
+                "NEW_REFRESH_TOKEN_OUTPUT": str(token_out),
+                "STATE_PATH": str(state_path),
+            }
+            with patch.dict(os.environ, env, clear=True):
+                rc = scraper.main(["--refresh-only"])
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(token_out.read_text(encoding="utf-8"), "rotated-keepalive")
+            mock_fetch.assert_not_called()
+            self.assertFalse(state_path.exists())
 
 
 class TestFormattingAndChunking(unittest.TestCase):

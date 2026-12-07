@@ -2,8 +2,18 @@ name: Daily NUS NSWS Scraper
 
 on:
   schedule:
-    - cron: '0 1 * * *' # 09:00 SGT (UTC+8) daily
+    - cron: '*/15 * * * *' # Keep NSWS_REFRESH_TOKEN alive every 15 min; full scrape at 01:00 UTC (09:00 SGT)
   workflow_dispatch:
+    inputs:
+      refresh_only:
+        description: 'Only refresh NSWS_REFRESH_TOKEN without scraping'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: nsws-scraper-token
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -33,7 +43,18 @@ jobs:
           NSWS_FILTER_TYPE: both
           INITIAL_SEND_LIMIT: '10'
           NEW_REFRESH_TOKEN_OUTPUT: /tmp/new_refresh_token.txt
-        run: python scraper.py
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_REFRESH_ONLY: ${{ inputs.refresh_only }}
+        run: |
+          UTC_HOUR=$(date -u +%H)
+          UTC_MIN=$(date -u +%M)
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_REFRESH_ONLY" != "true" ]; then
+            python scraper.py
+          elif [ "$UTC_HOUR" = "01" ] && [ "$((10#$UTC_MIN))" -lt 15 ]; then
+            python scraper.py
+          else
+            python scraper.py --refresh-only
+          fi
 
       - name: Rotate NSWS_REFRESH_TOKEN secret if updated
         if: always()

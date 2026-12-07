@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import html
 import json
 import os
@@ -120,6 +121,7 @@ def fetch_all_jobs(
             "page": page,
             "windowSize": window_size,
             "filterType": filter_type,
+            "context": "SEARCH",
         }
         try:
             response = requests.post(
@@ -334,7 +336,16 @@ def _notify_auth_failure(bot_token: str, chat_id: str, dry_run: bool, reason: st
             print(f"Failed to send Telegram auth alert: {exc}", file=sys.stderr)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="NUS NSWS to Telegram scraper")
+    parser.add_argument(
+        "--refresh-only",
+        action="store_true",
+        help="Only refresh NSWS_REFRESH_TOKEN without scraping or modifying state.",
+    )
+    args = parser.parse_args([] if argv is None else argv)
+    refresh_only = args.refresh_only or _parse_bool_env("REFRESH_ONLY", default=False)
+
     dry_run = _parse_bool_env("DRY_RUN", default=False)
     filter_type = os.environ.get("NSWS_FILTER_TYPE", "both").strip() or "both"
     state_path = Path(os.environ.get("STATE_PATH", str(DEFAULT_STATE_PATH)))
@@ -371,6 +382,10 @@ def main() -> int:
                 out_path = Path(new_token_output)
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 out_path.write_text(rotated_refresh_token, encoding="utf-8")
+
+        if refresh_only:
+            print("NSWS token refreshed successfully.")
+            return 0
 
         all_jobs = fetch_all_jobs(access_token, filter_type=filter_type)
     except AuthError as exc:
@@ -428,4 +443,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))
