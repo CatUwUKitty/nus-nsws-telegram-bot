@@ -65,7 +65,7 @@ jobs:
           if [ -n "$GH_TOKEN" ] && [ -s /tmp/new_refresh_token.txt ]; then
             NEW_TOKEN=$(cat /tmp/new_refresh_token.txt)
             if [ "$NEW_TOKEN" != "$CURRENT_REFRESH_TOKEN" ]; then
-              gh secret set NSWS_REFRESH_TOKEN --body-file /tmp/new_refresh_token.txt
+              gh secret set NSWS_REFRESH_TOKEN < /tmp/new_refresh_token.txt
               echo "Updated NSWS_REFRESH_TOKEN secret."
             fi
           fi
