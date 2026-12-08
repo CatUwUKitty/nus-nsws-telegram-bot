@@ -36,11 +36,25 @@ A lightweight GitHub Actions scraper that checks the [NUS Student Work Scheme (N
    - `NSWS_REFRESH_TOKEN` — your NSWS refresh token
    - `TELEGRAM_BOT_TOKEN` — your Telegram bot token
    - `TELEGRAM_CHAT_ID` — your Telegram chat ID
-   - `GH_PAT` — a Fine-Grained Personal Access Token scoped to this repo with **Secrets: Read and write** permission. Because NSWS refresh tokens are single-use and expire after 30 minutes, the workflow uses `GH_PAT` to rotate `NSWS_REFRESH_TOKEN` every 15 minutes.
+   - `GH_PAT` — a Fine-Grained Personal Access Token scoped to this repo with both **Secrets: Read and write** and **Actions: Read and write** permissions. Because NSWS refresh tokens are single-use and expire after 30 minutes, `GH_PAT` lets the workflow rotate `NSWS_REFRESH_TOKEN` and lets an external cron trigger `workflow_dispatch` every 15 minutes.
 
-### 4. Test It
+### 4. Set Up External 15-Minute Cron (cron-job.org)
 
-- **In GitHub**: Open the **Actions** tab -> **Daily NUS NSWS Scraper** -> **Run workflow**.
+GitHub Actions' built-in `schedule` cron can be delayed for hours, which lets the 30-minute NSWS refresh token expire. Instead, trigger `workflow_dispatch` from an exact external cron such as [cron-job.org](https://console.cron-job.org/jobs/create):
+
+- **URL**: `https://api.github.com/repos/CatUwUKitty/nus-nsws-telegram-bot/actions/workflows/daily-scrape.yml/dispatches`
+- **Schedule**: Every `15` minutes (`*/15 * * * *`)
+- **Request method** (under Advanced): `POST`
+- **Headers**:
+  - `Authorization`: `Bearer <your GH_PAT>`
+  - `Accept`: `application/vnd.github+json`
+  - `X-GitHub-Api-Version`: `2022-11-28`
+  - `Content-Type`: `application/json`
+- **Request body**: `{"ref":"main"}`
+
+### 5. Test It
+
+- **In GitHub**: Open the **Actions** tab -> **Daily NUS NSWS Scraper** -> **Run workflow** (choose `scrape`, `refresh`, or `auto`).
 - **Locally** (dry run without sending Telegram messages):
   ```bash
   pip install -r requirements.txt
@@ -52,8 +66,8 @@ A lightweight GitHub Actions scraper that checks the [NUS Student Work Scheme (N
 
 ## Schedule & GitHub Actions Quota
 
-The workflow in `.github/workflows/daily-scrape.yml` runs every 15 minutes (`*/15 * * * *`) under a single `concurrency` group (`nsws-scraper-token`) so single-use refresh tokens never race:
+The external cron triggers `.github/workflows/daily-scrape.yml` every 15 minutes under a single `concurrency` group (`nsws-scraper-token`) so single-use refresh tokens never race:
 - **Token keepalive** (`--refresh-only`): runs on every 15-minute tick to rotate `NSWS_REFRESH_TOKEN` before its 30-minute TTL expires.
-- **Full scrape**: runs once daily at `01:00–01:14 UTC` (`09:00–09:14 SGT`), or immediately on manual `workflow_dispatch`.
+- **Full scrape**: runs once daily at `01:00–01:14 UTC` (`09:00–09:14 SGT`), or immediately when triggered manually with `mode=scrape`.
 
 > **GitHub Free Quota Note:** A 15-minute cron runs ~2,880 times/month (~2,880 billed minutes/month), which exceeds GitHub Free's 2,000 minutes/month limit for **private** repositories. Switching the repository to **public** gives unlimited free Actions minutes (no secrets are committed; `state/seen_jobs.json` only stores `jobRefId` strings).

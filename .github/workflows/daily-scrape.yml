@@ -1,15 +1,17 @@
 name: Daily NUS NSWS Scraper
 
 on:
-  schedule:
-    - cron: '*/15 * * * *' # Keep NSWS_REFRESH_TOKEN alive every 15 min; full scrape at 01:00 UTC (09:00 SGT)
   workflow_dispatch:
     inputs:
-      refresh_only:
-        description: 'Only refresh NSWS_REFRESH_TOKEN without scraping'
+      mode:
+        description: 'Run mode (auto scrapes at 09:00-09:14 SGT, otherwise refresh-only)'
         required: false
-        type: boolean
-        default: false
+        type: choice
+        default: auto
+        options:
+          - auto
+          - scrape
+          - refresh
 
 concurrency:
   group: nsws-scraper-token
@@ -43,17 +45,20 @@ jobs:
           NSWS_FILTER_TYPE: both
           INITIAL_SEND_LIMIT: '10'
           NEW_REFRESH_TOKEN_OUTPUT: /tmp/new_refresh_token.txt
-          EVENT_NAME: ${{ github.event_name }}
-          INPUT_REFRESH_ONLY: ${{ inputs.refresh_only }}
+          RUN_MODE: ${{ inputs.mode || 'auto' }}
         run: |
-          UTC_HOUR=$(date -u +%H)
-          UTC_MIN=$(date -u +%M)
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_REFRESH_ONLY" != "true" ]; then
+          if [ "$RUN_MODE" = "scrape" ]; then
             python scraper.py
-          elif [ "$UTC_HOUR" = "01" ] && [ "$((10#$UTC_MIN))" -lt 15 ]; then
-            python scraper.py
-          else
+          elif [ "$RUN_MODE" = "refresh" ]; then
             python scraper.py --refresh-only
+          else
+            UTC_HOUR=$(date -u +%H)
+            UTC_MIN=$(date -u +%M)
+            if [ "$UTC_HOUR" = "01" ] && [ "$((10#$UTC_MIN))" -lt 15 ]; then
+              python scraper.py
+            else
+              python scraper.py --refresh-only
+            fi
           fi
 
       - name: Rotate NSWS_REFRESH_TOKEN secret if updated
