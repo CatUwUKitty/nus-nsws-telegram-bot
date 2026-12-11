@@ -66,21 +66,36 @@ def _truncate(text: str, max_chars: int = 250) -> str:
 def refresh_access_token(refresh_token: str) -> tuple[str, str | None]:
     """Exchange an NSWS refresh token for a fresh access token.
 
+    Retries transient network errors and HTTP 5xx responses, but fails
+    immediately on 4xx so a single-use token is never retried after rejection.
     Returns a tuple of (access_token, new_refresh_token).
     """
     if not refresh_token or not refresh_token.strip():
         raise AuthError("NSWS refresh token is empty.")
 
-    try:
-        response = requests.post(
-            NSWS_REFRESH_URL,
-            json={"refreshToken": refresh_token.strip()},
-            headers={"Content-Type": "application/json"},
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
-    except requests.RequestException as exc:
-        raise AuthError(f"Network error while refreshing NSWS token: {exc}") from exc
+    retry_delays = (2, 4)
+    response: requests.Response | None = None
 
+    for attempt in range(len(retry_delays) + 1):
+        try:
+            response = requests.post(
+                NSWS_REFRESH_URL,
+                json={"refreshToken": refresh_token.strip()},
+                headers={"Content-Type": "application/json"},
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+        except requests.RequestException as exc:
+            if attempt < len(retry_delays):
+                time.sleep(retry_delays[attempt])
+                continue
+            raise AuthError(f"Network error while refreshing NSWS token: {exc}") from exc
+
+        if response.status_code >= 500 and attempt < len(retry_delays):
+            time.sleep(retry_delays[attempt])
+            continue
+        break
+
+    assert response is not None
     if response.status_code != 200:
         raise AuthError(
             f"NSWS token refresh failed with HTTP {response.status_code}."
@@ -317,7 +332,24 @@ def send_telegram_message(bot_token: str, chat_id: str, text: str) -> None:
         raise RuntimeError(f"Telegram API error: {data.get('description', 'unknown error')}")
 
 
-def _notify_auth_failure(bot_token: str, chat_id: str, dry_run: bool, reason: str) -> None:
+def _should_send_auth_alert(refresh_only: bool) -> bool:
+    if not refresh_only or _parse_bool_env("FORCE_AUTH_ALERT", default=False):
+        return True
+    now = datetime.now(timezone.utc)
+    return now.minute < 15 and now.hour % 6 == 0
+
+
+def _notify_auth_failure(
+    bot_token: str,
+    chat_id: str,
+    dry_run: bool,
+    reason: str,
+    refresh_only: bool = False,
+) -> None:
+    if not _should_send_auth_alert(refresh_only):
+        print("Skipping Telegram auth alert (throttled in --refresh-only mode).")
+        return
+
     alert = (
         "<b>NSWS Scraper Alert: Authentication Failed</b>\n\n"
         f"Reason: {html.escape(reason)}\n\n"
@@ -390,7 +422,7 @@ def main(argv: list[str] | None = None) -> int:
         all_jobs = fetch_all_jobs(access_token, filter_type=filter_type)
     except AuthError as exc:
         print(f"Authentication error: {exc}", file=sys.stderr)
-        _notify_auth_failure(bot_token, chat_id, dry_run, str(exc))
+        _notify_auth_failure(bot_token, chat_id, dry_run, str(exc), refresh_only=refresh_only)
         return 1
 
     seen_ids = load_state(state_path)

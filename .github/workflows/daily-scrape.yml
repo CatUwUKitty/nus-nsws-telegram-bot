@@ -70,8 +70,16 @@ jobs:
           if [ -n "$GH_TOKEN" ] && [ -s /tmp/new_refresh_token.txt ]; then
             NEW_TOKEN=$(cat /tmp/new_refresh_token.txt)
             if [ "$NEW_TOKEN" != "$CURRENT_REFRESH_TOKEN" ]; then
-              gh secret set NSWS_REFRESH_TOKEN < /tmp/new_refresh_token.txt
-              echo "Updated NSWS_REFRESH_TOKEN secret."
+              for delay in 2 4 8 16 30; do
+                if gh secret set NSWS_REFRESH_TOKEN < /tmp/new_refresh_token.txt; then
+                  echo "Updated NSWS_REFRESH_TOKEN secret."
+                  exit 0
+                fi
+                echo "gh secret set failed; retrying in ${delay}s..." >&2
+                sleep "$delay"
+              done
+              echo "Failed to update NSWS_REFRESH_TOKEN secret after 5 attempts." >&2
+              exit 1
             fi
           fi
 

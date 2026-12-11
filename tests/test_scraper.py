@@ -33,6 +33,29 @@ class TestTokenRefreshAndAuth(unittest.TestCase):
         with self.assertRaises(scraper.AuthError):
             scraper.refresh_access_token("expired-refresh")
 
+    @patch("scraper.time.sleep")
+    @patch("scraper.requests.post")
+    def test_refresh_access_token_retries_on_500(
+        self,
+        mock_post: MagicMock,
+        mock_sleep: MagicMock,
+    ) -> None:
+        err_resp = MagicMock()
+        err_resp.status_code = 500
+        ok_resp = MagicMock()
+        ok_resp.status_code = 200
+        ok_resp.json.return_value = {
+            "token": "access-ok",
+            "refreshToken": "refresh-ok",
+        }
+        mock_post.side_effect = [err_resp, ok_resp]
+
+        access, new_refresh = scraper.refresh_access_token("old-refresh")
+        self.assertEqual(access, "access-ok")
+        self.assertEqual(new_refresh, "refresh-ok")
+        self.assertEqual(mock_post.call_count, 2)
+        mock_sleep.assert_called_once_with(2)
+
     @patch("scraper.send_telegram_message")
     @patch("scraper.fetch_all_jobs")
     @patch("scraper.refresh_access_token")
