@@ -38,6 +38,7 @@ jobs:
         run: python -m pip install --upgrade pip && pip install -r requirements.txt
 
       - name: Run NSWS scraper
+        continue-on-error: true
         env:
           NSWS_REFRESH_TOKEN: ${{ secrets.NSWS_REFRESH_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -63,6 +64,7 @@ jobs:
 
       - name: Rotate NSWS_REFRESH_TOKEN secret if updated
         if: always()
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           CURRENT_REFRESH_TOKEN: ${{ secrets.NSWS_REFRESH_TOKEN }}
@@ -84,6 +86,7 @@ jobs:
           fi
 
       - name: Commit updated state
+        if: always()
         run: |
           if [ -n "$(git status --porcelain state/seen_jobs.json)" ]; then
             git config user.name "github-actions[bot]"

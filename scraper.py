@@ -9,7 +9,7 @@ import os
 import re
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -21,6 +21,8 @@ NSWS_REFRESH_URL = f"{NSWS_BASE_URL}/login/refresh"
 NSWS_JOBS_URL = f"{NSWS_BASE_URL}/api/v1/job/getall"
 NSWS_LISTING_URL_TEMPLATE = f"{NSWS_BASE_URL}/app/student/browse-jobs/view-listing/{{job_ref_id}}"
 TELEGRAM_API_TEMPLATE = "https://api.telegram.org/bot{bot_token}/sendMessage"
+TELEGRAM_EDIT_API_TEMPLATE = "https://api.telegram.org/bot{bot_token}/editMessageText"
+SGT = timezone(timedelta(hours=8))
 
 DEFAULT_STATE_PATH = Path("state/seen_jobs.json")
 REQUEST_TIMEOUT_SECONDS = 30
@@ -185,33 +187,52 @@ def fetch_all_jobs(
     return collected
 
 
-def load_state(path: Path) -> set[str]:
-    """Load previously seen jobRefIds from JSON state file."""
+def load_state_data(path: Path) -> tuple[set[str], int | None, str | None]:
+    """Load seen jobRefIds, status_message_id, and last_run_utc from JSON state file."""
     if not path.exists():
-        return set()
+        return set(), None, None
 
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return set()
+        return set(), None, None
 
     if not isinstance(raw, dict):
-        return set()
+        return set(), None, None
 
-    seen_ids = raw.get("seen_ids", [])
-    if not isinstance(seen_ids, list):
-        return set()
+    seen_ids_raw = raw.get("seen_ids", [])
+    seen_ids = (
+        {str(item).strip() for item in seen_ids_raw if str(item).strip()}
+        if isinstance(seen_ids_raw, list)
+        else set()
+    )
+    status_msg_raw = raw.get("status_message_id")
+    status_message_id = status_msg_raw if isinstance(status_msg_raw, int) else None
+    last_run_raw = raw.get("last_run_utc")
+    last_run_utc = str(last_run_raw) if isinstance(last_run_raw, str) else None
+    return seen_ids, status_message_id, last_run_utc
 
-    return {str(item).strip() for item in seen_ids if str(item).strip()}
+
+def load_state(path: Path) -> set[str]:
+    """Load previously seen jobRefIds from JSON state file."""
+    seen_ids, _, _ = load_state_data(path)
+    return seen_ids
 
 
-def save_state(path: Path, seen_ids: set[str]) -> None:
-    """Persist sorted seen jobRefIds and UTC timestamp to JSON state file."""
+def save_state(
+    path: Path,
+    seen_ids: set[str],
+    status_message_id: int | None = None,
+    last_run_utc: str | None = None,
+) -> None:
+    """Persist sorted seen jobRefIds, status_message_id, and UTC timestamp."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: dict[str, Any] = {
         "seen_ids": sorted(seen_ids),
-        "last_run_utc": datetime.now(timezone.utc).isoformat(),
+        "last_run_utc": last_run_utc or datetime.now(timezone.utc).isoformat(),
     }
+    if status_message_id is not None:
+        payload["status_message_id"] = status_message_id
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
@@ -308,8 +329,8 @@ def build_message_chunks(
     return chunks
 
 
-def send_telegram_message(bot_token: str, chat_id: str, text: str) -> None:
-    """Send an HTML-formatted message to Telegram."""
+def send_telegram_message(bot_token: str, chat_id: str, text: str) -> int | None:
+    """Send an HTML-formatted message to Telegram and return its message_id."""
     url = TELEGRAM_API_TEMPLATE.format(bot_token=bot_token.strip())
     payload = {
         "chat_id": chat_id.strip(),
@@ -330,6 +351,52 @@ def send_telegram_message(bot_token: str, chat_id: str, text: str) -> None:
 
     if not data.get("ok"):
         raise RuntimeError(f"Telegram API error: {data.get('description', 'unknown error')}")
+
+    msg_id = data.get("result", {}).get("message_id") if isinstance(data.get("result"), dict) else None
+    return msg_id if isinstance(msg_id, int) else None
+
+
+def upsert_status_message(
+    bot_token: str,
+    chat_id: str,
+    text: str,
+    message_id: int | None,
+) -> int | None:
+    """Edit the existing Telegram status message in-place, or send a new one."""
+    if message_id is not None:
+        url = TELEGRAM_EDIT_API_TEMPLATE.format(bot_token=bot_token.strip())
+        payload = {
+            "chat_id": chat_id.strip(),
+            "message_id": message_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        response = requests.post(url, json=payload, timeout=REQUEST_TIMEOUT_SECONDS)
+        if response.status_code == 200:
+            try:
+                data = response.json()
+            except ValueError:
+                data = {}
+            if data.get("ok") or "message is not modified" in str(data.get("description", "")).lower():
+                return message_id
+        elif "message is not modified" in response.text.lower():
+            return message_id
+
+    return send_telegram_message(bot_token, chat_id, text)
+
+
+def format_status_html(ok: bool, mode: str, detail: str) -> str:
+    """Format the single live-updating Telegram status message."""
+    now_sgt = datetime.now(SGT).strftime("%Y-%m-%d %H:%M:%S SGT")
+    icon = "🟢" if ok else "🔴"
+    heading = "NSWS Scraper: Working" if ok else "NSWS Scraper: Authentication Failed"
+    return (
+        f"{icon} <b>{heading}</b>\n"
+        f"Last check: <code>{html.escape(now_sgt)}</code>\n"
+        f"Mode: {html.escape(mode)}\n"
+        f"{html.escape(detail)}"
+    )
 
 
 def _should_send_auth_alert(refresh_only: bool) -> bool:
@@ -407,6 +474,20 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
+    seen_ids, status_message_id, prev_last_run_utc = load_state_data(state_path)
+
+    def _update_live_status(ok: bool, mode: str, detail: str) -> int | None:
+        status_text = format_status_html(ok=ok, mode=mode, detail=detail)
+        if dry_run:
+            print("[DRY_RUN] Status:\n" + status_text)
+            return status_message_id
+        if bot_token and chat_id:
+            try:
+                return upsert_status_message(bot_token, chat_id, status_text, status_message_id)
+            except Exception as exc:  # pragma: no cover - best effort status update
+                print(f"Failed to update Telegram status message: {exc}", file=sys.stderr)
+        return status_message_id
+
     try:
         if refresh_token:
             access_token, rotated_refresh_token = refresh_access_token(refresh_token)
@@ -416,16 +497,38 @@ def main(argv: list[str] | None = None) -> int:
                 out_path.write_text(rotated_refresh_token, encoding="utf-8")
 
         if refresh_only:
+            new_status_id = _update_live_status(
+                ok=True,
+                mode="Keepalive",
+                detail="Token refreshed successfully.",
+            )
+            if new_status_id != status_message_id:
+                save_state(
+                    state_path,
+                    seen_ids,
+                    status_message_id=new_status_id,
+                    last_run_utc=prev_last_run_utc,
+                )
             print("NSWS token refreshed successfully.")
             return 0
 
         all_jobs = fetch_all_jobs(access_token, filter_type=filter_type)
     except AuthError as exc:
         print(f"Authentication error: {exc}", file=sys.stderr)
-        _notify_auth_failure(bot_token, chat_id, dry_run, str(exc), refresh_only=refresh_only)
+        new_status_id = _update_live_status(
+            ok=False,
+            mode="Keepalive" if refresh_only else "Daily Scrape",
+            detail=f"Reason: {exc}\nUpdate NSWS_REFRESH_TOKEN to resume.",
+        )
+        if new_status_id != status_message_id:
+            save_state(
+                state_path,
+                seen_ids,
+                status_message_id=new_status_id,
+                last_run_utc=prev_last_run_utc,
+            )
         return 1
 
-    seen_ids = load_state(state_path)
     is_initial_run = len(seen_ids) == 0
 
     current_ids: set[str] = set()
@@ -443,7 +546,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if not new_jobs:
         print("No new jobs found.")
-        save_state(state_path, seen_ids | current_ids)
+        new_status_id = _update_live_status(
+            ok=True,
+            mode="Daily Scrape",
+            detail=f"Tracked {len(current_ids)} listings (0 new).",
+        )
+        save_state(state_path, seen_ids | current_ids, status_message_id=new_status_id)
         return 0
 
     if is_initial_run and len(new_jobs) > initial_limit:
@@ -469,7 +577,12 @@ def main(argv: list[str] | None = None) -> int:
             if idx + 1 < len(chunks):
                 time.sleep(0.5)
 
-    save_state(state_path, seen_ids | current_ids)
+    new_status_id = _update_live_status(
+        ok=True,
+        mode="Daily Scrape",
+        detail=f"Tracked {len(current_ids)} listings ({len(jobs_to_send)} new).",
+    )
+    save_state(state_path, seen_ids | current_ids, status_message_id=new_status_id)
     print(f"Processed {len(all_jobs)} total listings; notified {len(jobs_to_send)} new.")
     return 0
 

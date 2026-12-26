@@ -56,6 +56,7 @@ class TestTokenRefreshAndAuth(unittest.TestCase):
         self.assertEqual(mock_post.call_count, 2)
         mock_sleep.assert_called_once_with(2)
 
+    @patch("scraper.upsert_status_message")
     @patch("scraper.send_telegram_message")
     @patch("scraper.fetch_all_jobs")
     @patch("scraper.refresh_access_token")
@@ -64,9 +65,11 @@ class TestTokenRefreshAndAuth(unittest.TestCase):
         mock_refresh: MagicMock,
         mock_fetch: MagicMock,
         mock_send: MagicMock,
+        mock_status: MagicMock,
     ) -> None:
         mock_refresh.return_value = ("access-123", "rotated-999")
         mock_fetch.return_value = []
+        mock_status.return_value = 777
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -86,27 +89,39 @@ class TestTokenRefreshAndAuth(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(token_out.read_text(encoding="utf-8"), "rotated-999")
             mock_send.assert_not_called()
+            mock_status.assert_called_once()
 
+    @patch("scraper.upsert_status_message")
     @patch("scraper.send_telegram_message")
     @patch("scraper.refresh_access_token", side_effect=scraper.AuthError("expired"))
-    def test_main_auth_failure_sends_telegram_alert(
+    def test_main_auth_failure_updates_status_message(
         self,
         _mock_refresh: MagicMock,
         mock_send: MagicMock,
+        mock_status: MagicMock,
     ) -> None:
-        env = {
-            "NSWS_REFRESH_TOKEN": "expired-token",
-            "TELEGRAM_BOT_TOKEN": "bot-token",
-            "TELEGRAM_CHAT_ID": "12345",
-        }
-        with patch.dict(os.environ, env, clear=True):
-            rc = scraper.main()
+        mock_status.return_value = 888
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_path = Path(tmpdir) / "seen_jobs.json"
+            state_path.write_text(
+                json.dumps({"seen_ids": ["J1"], "status_message_id": 888, "last_run_utc": "t1"}),
+                encoding="utf-8",
+            )
+            env = {
+                "NSWS_REFRESH_TOKEN": "expired-token",
+                "TELEGRAM_BOT_TOKEN": "bot-token",
+                "TELEGRAM_CHAT_ID": "12345",
+                "STATE_PATH": str(state_path),
+            }
+            with patch.dict(os.environ, env, clear=True):
+                rc = scraper.main()
 
         self.assertEqual(rc, 1)
-        mock_send.assert_called_once()
-        _, _, alert_text = mock_send.call_args[0]
-        self.assertIn("Authentication Failed", alert_text)
-        self.assertIn("expired", alert_text)
+        mock_send.assert_not_called()
+        mock_status.assert_called_once()
+        status_text = mock_status.call_args[0][2]
+        self.assertIn("Authentication Failed", status_text)
+        self.assertIn("expired", status_text)
 
 
 class TestPagination(unittest.TestCase):
@@ -142,14 +157,17 @@ class TestPagination(unittest.TestCase):
         for call in mock_post.call_args_list:
             self.assertEqual(call.kwargs["json"]["context"], "SEARCH")
 
+    @patch("scraper.upsert_status_message")
     @patch("scraper.fetch_all_jobs")
     @patch("scraper.refresh_access_token")
-    def test_refresh_only_mode_skips_fetch_and_state(
+    def test_refresh_only_mode_saves_new_status_id_and_skips_unchanged_state(
         self,
         mock_refresh: MagicMock,
         mock_fetch: MagicMock,
+        mock_status: MagicMock,
     ) -> None:
         mock_refresh.return_value = ("access-123", "rotated-keepalive")
+        mock_status.return_value = 555
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -169,7 +187,47 @@ class TestPagination(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(token_out.read_text(encoding="utf-8"), "rotated-keepalive")
             mock_fetch.assert_not_called()
-            self.assertFalse(state_path.exists())
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["status_message_id"], 555)
+
+            # Second run with same status_message_id should not rewrite state file
+            state_path.write_text(
+                json.dumps({"seen_ids": ["A"], "status_message_id": 555, "last_run_utc": "fixed"}),
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, env, clear=True):
+                rc2 = scraper.main(["--refresh-only"])
+            self.assertEqual(rc2, 0)
+            saved2 = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved2["last_run_utc"], "fixed")
+
+    @patch("scraper.send_telegram_message")
+    @patch("scraper.requests.post")
+    def test_upsert_status_message_edits_existing_and_falls_back(
+        self,
+        mock_post: MagicMock,
+        mock_send: MagicMock,
+    ) -> None:
+        edit_ok = MagicMock()
+        edit_ok.status_code = 200
+        edit_ok.json.return_value = {"ok": True}
+        mock_post.return_value = edit_ok
+
+        res_id = scraper.upsert_status_message("bot", "chat", "hello", 101)
+        self.assertEqual(res_id, 101)
+        mock_send.assert_not_called()
+        self.assertIn("editMessageText", mock_post.call_args[0][0])
+
+        # Fallback to sendMessage if editMessageText fails
+        edit_fail = MagicMock()
+        edit_fail.status_code = 400
+        edit_fail.text = "Bad Request: message to edit not found"
+        mock_post.return_value = edit_fail
+        mock_send.return_value = 202
+
+        res_id2 = scraper.upsert_status_message("bot", "chat", "hello", 101)
+        self.assertEqual(res_id2, 202)
+        mock_send.assert_called_once_with("bot", "chat", "hello")
 
 
 class TestFormattingAndChunking(unittest.TestCase):
@@ -231,6 +289,7 @@ class TestFormattingAndChunking(unittest.TestCase):
 
 
 class TestDiffAndInitialLimit(unittest.TestCase):
+    @patch("scraper.upsert_status_message", return_value=99)
     @patch("scraper.send_telegram_message")
     @patch("scraper.fetch_all_jobs")
     @patch("scraper.refresh_access_token")
@@ -239,6 +298,7 @@ class TestDiffAndInitialLimit(unittest.TestCase):
         mock_refresh: MagicMock,
         mock_fetch: MagicMock,
         mock_send: MagicMock,
+        _mock_status: MagicMock,
     ) -> None:
         mock_refresh.return_value = ("access-123", None)
         mock_fetch.return_value = [
@@ -269,6 +329,7 @@ class TestDiffAndInitialLimit(unittest.TestCase):
             saved = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertEqual(len(saved["seen_ids"]), 15)
 
+    @patch("scraper.upsert_status_message", return_value=99)
     @patch("scraper.send_telegram_message")
     @patch("scraper.fetch_all_jobs")
     @patch("scraper.refresh_access_token")
@@ -277,6 +338,7 @@ class TestDiffAndInitialLimit(unittest.TestCase):
         mock_refresh: MagicMock,
         mock_fetch: MagicMock,
         mock_send: MagicMock,
+        _mock_status: MagicMock,
     ) -> None:
         mock_refresh.return_value = ("access-123", None)
         mock_fetch.return_value = [
