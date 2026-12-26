@@ -36,14 +36,14 @@ A lightweight GitHub Actions scraper that checks the [NUS Student Work Scheme (N
    - `NSWS_REFRESH_TOKEN` — your NSWS refresh token
    - `TELEGRAM_BOT_TOKEN` — your Telegram bot token
    - `TELEGRAM_CHAT_ID` — your Telegram chat ID
-   - `GH_PAT` — a Fine-Grained Personal Access Token scoped to this repo with both **Secrets: Read and write** and **Actions: Read and write** permissions. Because NSWS refresh tokens are single-use and expire after 30 minutes, `GH_PAT` lets the workflow rotate `NSWS_REFRESH_TOKEN` and lets an external cron trigger `workflow_dispatch` every 15 minutes.
+   - `GH_PAT` — a Fine-Grained Personal Access Token scoped to this repo with both **Secrets: Read and write** and **Actions: Read and write** permissions. Because NSWS refresh tokens are single-use and expire after 30 minutes, `GH_PAT` lets the workflow rotate `NSWS_REFRESH_TOKEN` and lets an external cron trigger `workflow_dispatch` every 22 minutes (`0,22,44 * * * *`).
 
-### 4. Set Up External 15-Minute Cron (cron-job.org)
+### 4. Set Up External Cron (cron-job.org)
 
 GitHub Actions' built-in `schedule` cron can be delayed for hours, which lets the 30-minute NSWS refresh token expire. Instead, trigger `workflow_dispatch` from an exact external cron such as [cron-job.org](https://console.cron-job.org/jobs/create):
 
 - **URL**: `https://api.github.com/repos/CatUwUKitty/nus-nsws-telegram-bot/actions/workflows/daily-scrape.yml/dispatches`
-- **Schedule**: Every `15` minutes (`*/15 * * * *`)
+- **Schedule**: Custom `0,22,44 * * * *` (runs at `:00`, `:22`, `:44` each hour — max 22-minute gap)
 - **Request method** (under Advanced): `POST`
 - **Headers**:
   - `Authorization`: `Bearer <your GH_PAT>`
@@ -66,8 +66,8 @@ GitHub Actions' built-in `schedule` cron can be delayed for hours, which lets th
 
 ## Schedule & GitHub Actions Quota
 
-The external cron triggers `.github/workflows/daily-scrape.yml` every 15 minutes under a single `concurrency` group (`nsws-scraper-token`) so single-use refresh tokens never race:
-- **Token keepalive** (`--refresh-only`): runs on every 15-minute tick to rotate `NSWS_REFRESH_TOKEN` before its 30-minute TTL expires.
-- **Full scrape**: runs once daily at `01:00–01:14 UTC` (`09:00–09:14 SGT`), or immediately when triggered manually with `mode=scrape`.
+The external cron triggers `.github/workflows/daily-scrape.yml` at `:00`, `:22`, and `:44` each hour (`0,22,44 * * * *`, max 22-minute gap) under a single `concurrency` group (`nsws-scraper-token`) so single-use refresh tokens never race:
+- **Token keepalive** (`--refresh-only`): runs on every tick to rotate `NSWS_REFRESH_TOKEN` before its 30-minute TTL expires.
+- **Full scrape**: runs once daily at `01:00–01:19 UTC` (`09:00–09:19 SGT`), or immediately when triggered manually with `mode=scrape`.
 
 > **GitHub Free Quota Note:** A 15-minute cron runs ~2,880 times/month (~2,880 billed minutes/month), which exceeds GitHub Free's 2,000 minutes/month limit for **private** repositories. Switching the repository to **public** gives unlimited free Actions minutes (no secrets are committed; `state/seen_jobs.json` only stores `jobRefId` strings).

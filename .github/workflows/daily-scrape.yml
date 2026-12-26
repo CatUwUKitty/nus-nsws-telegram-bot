@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Run mode (auto scrapes at 09:00-09:14 SGT, otherwise refresh-only)'
+        description: 'Run mode (auto scrapes at 09:00-09:19 SGT, otherwise refresh-only)'
         required: false
         type: choice
         default: auto
@@ -54,7 +54,7 @@ jobs:
           else
             UTC_HOUR=$(date -u +%H)
             UTC_MIN=$(date -u +%M)
-            if [ "$UTC_HOUR" = "01" ] && [ "$((10#$UTC_MIN))" -lt 15 ]; then
+            if [ "$UTC_HOUR" = "01" ] && [ "$((10#$UTC_MIN))" -lt 20 ]; then
               python scraper.py
             else
               python scraper.py --refresh-only
